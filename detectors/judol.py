@@ -83,6 +83,10 @@ class JudolScanResult:
     suspicious_scripts: List[str] = field(default_factory=list)
     spam_directories: List[str] = field(default_factory=list)
 
+    # Multi-perspective cloaking (see detectors/perspectives.py)
+    perspectives: Optional[dict] = None
+    score: int = 0
+
     # Overall
     is_infected: bool = False
     confidence: str = "low"
@@ -120,6 +124,8 @@ class JudolScanResult:
                     for c in self.cloaked_pages
                 ],
             },
+            "perspectives": self.perspectives or {},
+            "score": self.score,
             "content": {
                 "gambling_keywords": self.gambling_keywords_found,
                 "confidence_hits": self.keyword_confidence_hits,
@@ -150,10 +156,17 @@ class JudolDetector:
         "Chrome/120.0.0.0 Safari/537.36"
     )
 
-    def __init__(self, url: str, timeout: int = REQUEST_TIMEOUT, delay_ms: int = 100):
+    def __init__(self, url: str, timeout: int = REQUEST_TIMEOUT, delay_ms: int = 100,
+                 serp_file: Optional[str] = None, egress: Optional[Dict[str, str]] = None,
+                 max_pages: Optional[int] = None, legacy_cloaking: bool = False):
         self.base_url = url.rstrip("/")
         self.timeout = timeout
         self.delay_s = delay_ms / 1000.0
+        self.serp_file = serp_file
+        self.egress = egress or {}
+        self.max_pages = max_pages
+        self.legacy_cloaking = legacy_cloaking
+        self.serp_evidence = []
         self.session = requests.Session()
         self.session.verify = True
 
@@ -166,8 +179,11 @@ class JudolDetector:
         # Layer 1: Google SERP check
         self._check_serp(result)
 
-        # Layer 2: Cloaking detection
-        self._detect_cloaking(result)
+        # Layer 2: Cloaking detection (multi-perspective; legacy UA-only diff on request)
+        if self.legacy_cloaking:
+            self._detect_cloaking(result)
+        else:
+            self._detect_perspectives(result)
 
         # Layer 3: Content analysis
         html = self._fetch_as_human(self.base_url)
@@ -197,9 +213,20 @@ class JudolDetector:
         domain = urlparse(self.base_url).netloc
         print(f"[*] Layer 1: Google SERP check for {domain}")
 
+        if self.serp_file:
+            from detectors.perspectives import load_serp_evidence
+            self.serp_evidence = load_serp_evidence(self.serp_file)
+            hits = [e for e in self.serp_evidence if e.terms]
+            result.serp_results.append(SerpResult(
+                query=f"evidence file: {self.serp_file}", total_results=len(hits),
+                sample_urls=[e.url for e in hits[:10]], sample_titles=[e.title for e in hits[:10]],
+            ))
+            result.serp_gambling_total += len(hits)
+            print(f"    [*] Loaded {len(self.serp_evidence)} indexed URL(s) from evidence file, "
+                  f"{len(hits)} with gambling terms")
         if GOOGLE_CSE_API_KEY and GOOGLE_CSE_ID:
             self._check_serp_api(domain, result)
-        else:
+        elif not self.serp_file:
             print("    [*] Skipped (no Google CSE API key) — generating manual search URLs")
             for query in SERP_QUERIES:
                 full_query = f"site:{domain} {query}"
@@ -237,6 +264,10 @@ class JudolDetector:
                 )
                 result.serp_results.append(serp)
                 result.serp_gambling_total += total
+                from detectors.perspectives import SerpEvidence
+                for i in items[:10]:
+                    self.serp_evidence.append(SerpEvidence(
+                        i.get("link", ""), i.get("title", ""), i.get("snippet", "")))
                 if total > 0:
                     print(f"    [!] SERP hit: '{query}' — {total} results")
             except requests.RequestException:
@@ -267,6 +298,31 @@ class JudolDetector:
 
         if not result.cloaked_pages:
             print("    [+] No cloaking detected")
+
+    def _detect_perspectives(self, result: JudolScanResult):
+        """Request pages as browser, mobile, from-Google referrer, crawler UAs (and optional
+        geo egress proxies); attribute every divergence to its trigger."""
+        from detectors.perspectives import PerspectiveScanner, default_profiles
+        print("[*] Layer 2: Multi-perspective cloaking detection")
+        profiles = default_profiles(self.egress)
+        print(f"    [*] Perspectives: {', '.join(p.name for p in profiles)}")
+        pages = [self.base_url + "/", f"{self.base_url}/?s=slot", f"{self.base_url}/page/2/"]
+        ps = PerspectiveScanner(self.base_url, profiles, timeout=self.timeout)
+        pr = ps.scan(pages, self.serp_evidence)
+        result.pages_checked = len(pr.urls_checked)
+        result.perspectives = pr.to_dict()
+        for f in pr.findings:
+            print(f"    [!] {f.kind} [{f.trigger}] {f.url}: {f.summary}")
+            if f.kind == "conditional_content" and "crawler-ua" in f.trigger:
+                terms = []
+                for ev in f.evidence:
+                    if ev.startswith("new terms: "):
+                        terms = ev[len("new terms: "):].split(", ")
+                result.cloaked_pages.append(CloakingResult(
+                    url=f.url, is_cloaked=True, human_size=0, bot_size=0, size_ratio=0.0,
+                    gambling_keywords_in_diff=terms, diff_sample=f.summary))
+        if not pr.findings:
+            print("    [+] No divergence between perspectives")
 
     def _compare_responses(self, url: str) -> Optional[CloakingResult]:
         """Fetch URL as human and bot, compare content."""
@@ -572,6 +628,10 @@ class JudolDetector:
         print(f"    [*] Crawling all {total} pages from sitemap...")
         infected_pages = 0
         crawled = 0
+        if self.max_pages is not None and total > self.max_pages:
+            print(f"    [*] Limiting crawl to {self.max_pages} pages (--max-pages)")
+            all_pages = all_pages[:self.max_pages]
+            total = len(all_pages)
         for page_url in all_pages:
             crawled += 1
             html = self._fetch_as_human(page_url)
@@ -635,6 +695,18 @@ class JudolDetector:
 
         # Suspicious scripts
         score += len(result.suspicious_scripts) * 10
+
+        # Multi-perspective divergences (each is direct proof of conditional serving)
+        weights = {"conditional_redirect": 60, "conditional_content": 45, "hidden_page": 45,
+                   "ip_verified_cloaking": 50, "fake_bot_gate": 15}
+        seen_kinds = set()
+        for f in (result.perspectives or {}).get("findings", []):
+            if f["kind"] not in seen_kinds:
+                score += weights.get(f["kind"], 0)
+                seen_kinds.add(f["kind"])
+        if result.cloaked_pages and "conditional_content" in seen_kinds:
+            score -= 40  # already counted via perspectives
+        result.score = score
 
         # Determine verdict
         if score >= 50:

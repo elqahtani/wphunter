@@ -281,8 +281,20 @@ def report_judol_table(judol_result, console: Optional[Console] = None):
 
     console.print(Panel(verdict_text, title="Judol Detection Result", border_style="cyan"))
 
-    # Cloaking results
-    if judol_result.cloaked_pages:
+    # Multi-perspective divergences
+    pf = (getattr(judol_result, "perspectives", None) or {}).get("findings", [])
+    if pf:
+        table = Table(title="Cloaking — who sees what (multi-perspective)", show_lines=True)
+        table.add_column("Technique", style="red")
+        table.add_column("Trigger", style="yellow")
+        table.add_column("URL", style="cyan")
+        table.add_column("What happened")
+        for f in pf[:15]:
+            table.add_row(f["kind"], f["trigger"], f["url"][-50:], f["summary"][:160])
+        console.print(table)
+
+    # Cloaking results (legacy UA diff)
+    if judol_result.cloaked_pages and not pf:
         table = Table(title="Cloaked Pages", show_lines=True)
         table.add_column("URL", style="cyan")
         table.add_column("Size Ratio", justify="center")

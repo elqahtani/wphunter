@@ -1,0 +1,5 @@
+# Index evidence for the lab site (what `site:` search / Search Console shows).
+# Format: URL<TAB>title
+http://127.0.0.1:8899/slot-gacor-hari-ini/	SLOT GACOR HARI INI ⭐ Situs Slot88 Maxwin Terpercaya
+http://127.0.0.1:8899/?p=wdbos	WDBOS Login - Link Alternatif Slot Gacor
+http://127.0.0.1:8899/berita/	Berita - Fakultas Teknik
