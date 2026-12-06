@@ -1,0 +1,4 @@
+-- LAB SIMULATION: excerpt of `wp db export`
+INSERT INTO `wp_options` (`option_id`, `option_name`, `option_value`, `autoload`) VALUES (1,'siteurl','https://ft.contoh.ac.id','yes'),(2,'home','https://ft.contoh.ac.id','yes'),(3,'blogname','Fakultas Teknik','yes');
+INSERT INTO `wp_options` (`option_id`, `option_name`, `option_value`, `autoload`) VALUES (151,'widget_custom_html','a:1:{i:2;a:2:{s:5:\"title\";s:0:\"\";s:7:\"content\";s:180:\"<div style=\\\"display:none\\\"><a href=\\\"http://wdbos-login.test/\\\">slot gacor</a> <a href=\\\"http://arena303-link.test/\\\">togel hongkong</a> judi online</div>\";}}','yes');
+INSERT INTO `wp_posts` (`ID`, `post_author`, `post_content`, `post_title`) VALUES (10,1,'Penerimaan mahasiswa baru 2026 dibuka.','PMB 2026'),(11,1,'Jadwal ujian akhir semester.','UAS');

@@ -86,10 +86,21 @@ def _handle_disconnect(console):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("locate", "campaign", "hunt"):
+        from commands import COMMANDS
+        COMMANDS[sys.argv[1]](sys.argv[2:])
+        return
+
     parser = argparse.ArgumentParser(
-        description="wphunter — WordPress Vulnerability & Judol Injection Scanner",
+        description="wphunter — hunt cloaked judol (gambling-spam) injections in WordPress",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
+Judol hunting:
+  locate <wp-root>   Find the file / DB row serving the injection (inside view)
+  campaign <json..>  Cluster infected sites by shared attacker infrastructure
+  hunt --targets f   Outside-scan many sites, then cluster
+  (run `%(prog)s locate -h` etc. for options)
+
 Subcommands:
   connect         Connect to Claude AI for analysis features
   auth-status     Show current authentication status
@@ -164,6 +175,15 @@ Examples:
     # Judol detection
     parser.add_argument("--detect-judol", action="store_true",
                         help="Enable gambling spam injection detection")
+    parser.add_argument("--serp-file",
+                        help="Index evidence (URLs/titles copied from Google or a Search Console export) "
+                             "used as ground truth for IP-verified cloaking")
+    parser.add_argument("--egress", action="append", default=[], metavar="LABEL=PROXY",
+                        help="Extra vantage point, e.g. id=socks5://127.0.0.1:1080 (repeatable)")
+    parser.add_argument("--max-pages", type=int, default=None,
+                        help="Limit sitemap pages crawled by judol detection")
+    parser.add_argument("--legacy-cloaking", action="store_true",
+                        help="Use the old UA-only Googlebot diff instead of multi-perspective detection")
 
     # POC lookup
     parser.add_argument("--poc", action="store_true",
@@ -253,8 +273,12 @@ Examples:
         remote_result = scanner.scan(aggressive=args.aggressive)
 
         if not remote_result.is_wordpress:
-            console.print("[red][!] Target is not a WordPress site. Aborting.[/red]")
-            sys.exit(1)
+            if not args.detect_judol:
+                console.print("[red][!] Target is not a WordPress site. Aborting.[/red]")
+                sys.exit(1)
+            # Judol injections also hit non-WordPress sites: keep the injection checks.
+            console.print("[yellow][!] Target does not look like WordPress — "
+                          "skipping CVE checks, running judol detection only.[/yellow]")
 
         # Use detected WP version if not explicitly set
         if remote_result.wp_version and not wp_version:
@@ -383,7 +407,16 @@ Examples:
 
         from detectors.judol import JudolDetector
 
-        detector = JudolDetector(url=args.url, timeout=10, delay_ms=args.delay)
+        egress = {}
+        for e in args.egress:
+            if "=" not in e:
+                console.print(f"[red][!] --egress expects LABEL=PROXY, got {e}[/red]")
+                sys.exit(1)
+            k, v = e.split("=", 1)
+            egress[k] = v
+        detector = JudolDetector(url=args.url, timeout=10, delay_ms=args.delay,
+                                 serp_file=args.serp_file, egress=egress,
+                                 max_pages=args.max_pages, legacy_cloaking=args.legacy_cloaking)
         judol_result = detector.scan()
 
     # ── AI analysis ──────────────────────────────────────────────────────

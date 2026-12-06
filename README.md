@@ -1,8 +1,8 @@
 # wphunter
 
-A Python CLI tool to scan WordPress **plugins, themes, and core** for known CVE vulnerabilities, **look up public exploits/POCs**, and detect **judol (gambling spam) injection** — with **AI-powered analysis** via Claude. Works both offline (from exported lists) and remotely (from a URL). Supports Anthropic API key (pay-per-token) or Claude Pro/Max subscription via Claude Code SDK.
+**Hunt cloaked gambling-spam (judol) injections in WordPress: prove them from outside, locate them inside, cluster the campaign.**
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![CI](https://github.com/elqahtani/wphunter/actions/workflows/ci.yml/badge.svg)](https://github.com/elqahtani/wphunter/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
@@ -10,22 +10,146 @@ A Python CLI tool to scan WordPress **plugins, themes, and core** for known CVE 
   <img src="docs/banner.png" alt="wphunter banner" width="600">
 </p>
 
-## Why This Tool?
+## The problem
 
-I wanted to audit the plugins on my WordPress site — quickly check which ones had known CVEs. But every existing tool either needed a live URL or didn't support WordPress at all:
+Thousands of Indonesian government (`.go.id`) and university (`.ac.id`) sites rank on Google for
+"slot gacor" and "togel". Site owners open their homepage, see nothing wrong, and close the ticket.
+The spam is **cloaked**: it is served only to whoever the attacker wants to monetise.
 
-| Tool | Offline scan? | POC lookup? | Judol detection? | AI analysis? | Free? |
-|------|:------------:|:-----------:|:----------------:|:------------:|:-----:|
-| WPScan CLI | No (needs URL) | No | No | No | Freemium |
-| Wordfence CLI | No (needs filesystem) | No | No | No | Freemium |
-| Sucuri SiteCheck | No (needs URL) | No | Partial | No | Free |
-| Trivy | No | No | No | No | Free |
-| osv-scanner | No | No | No | No | Free |
-| **wphunter** | **Yes** | **Yes (6 sources)** | **Yes (200+ brands)** | **Yes (Claude AI)** | **Yes** |
+Modern judol kits defeat the usual "fetch as Googlebot and diff" check:
 
-**wphunter** fills this gap. Export your plugin/theme list and core version, transfer to your machine, scan offline. No WAF triggers, no firewall issues, no authentication needed. Plus: AI-powered analysis that no other WordPress scanner offers.
+| Kit behaviour | What a User-Agent–only checker sees |
+|---|---|
+| Spam only for **mobile visitors arriving from Google** (redirect to a gambling site) | Clean |
+| Spam only for **verified Googlebot IPs** (reverse DNS / Google IP ranges); spoofed bots are bounced to the homepage | Clean |
+| Spam stored in the **database** (widgets, options) or a **mu-plugin** hidden from the admin UI | Nothing to point at |
 
-## Features
+wphunter is built for exactly this.
+
+## How it works
+
+```
+ OUTSIDE (no access needed)            INSIDE (read-only server/backup access)      MANY SITES
+ ─────────────────────────────         ──────────────────────────────────────      ─────────────────────
+ 7+ perspectives per URL:              Walk the WordPress root + SQL dump:          Link sites that share:
+  browser · mobile · from-Google ·      • cloaking logic (UA / referrer /             • redirect & link domains
+  mobile-from-Google · Googlebot ·        verified-Googlebot-IP checks)               • injected script hosts
+  Googlebot-smartphone · Bingbot ·      • remote payload loaders, obfuscation         • kit fingerprint (same
+  (+ geo egress proxies)                • mu-plugins, PHP in uploads/, .htaccess,       malware, renamed)
+                                          auto_prepend, non-stock index.php         → campaign clusters
+ Divergence → attributed to its         • spam in wp_options / wp_posts             → shared blocklist
+ trigger (device, referrer, crawler)    • drop files matching wordpress.org
+                                          checksums (known-good subtraction)
+ Index evidence (site: results /
+ Search Console) that no spoofed        Outside IOCs are matched inside, so the
+ request can reproduce                  file that emits the observed domain is
+ → "IP-verified cloaking"               flagged CRITICAL.
+```
+
+### 1. Prove it from outside: `--detect-judol`
+
+```bash
+python scanner.py --url https://ft.example.ac.id --detect-judol \
+    --serp-file evidence.txt          # optional: indexed URLs/titles (ground truth)
+    --egress id=socks5://127.0.0.1:1080   # optional: extra vantage point(s)
+```
+
+Each finding says **who** gets the spam and **how**:
+
+| Finding | Meaning |
+|---|---|
+| `conditional_redirect [device+referrer]` | Mobile visitors from Google are sent to a gambling domain (recorded, never contacted) |
+| `conditional_content [crawler-ua]` | Crawlers get gambling content humans don't |
+| `hidden_page` | Page is 404 for browsers but 200 + gambling for some perspective |
+| `fake_bot_gate` | A spoofed Googlebot is bounced to the homepage: the server is checking crawler IPs |
+| `ip_verified_cloaking` | Gambling content is indexed for this site, but **no** spoofable perspective can reproduce it |
+
+`--serp-file` accepts a text file (`URL<TAB>title` per line, e.g. copied from a `site:example.ac.id slot`
+search), a CSV (e.g. a Search Console *Pages* export) or JSON. With `GOOGLE_CSE_API_KEY`/`GOOGLE_CSE_ID`
+set, SERP results are fetched automatically and used the same way.
+
+### 2. Find the source inside: `locate`
+
+```bash
+wp db export dump.sql                         # on the server (or use a backup)
+python scanner.py locate /var/www/html --sql dump.sql \
+    --from-report outside.json --verify-checksums --site ft.example.ac.id
+```
+
+```
+CRITICAL WH-L01 Cloaking loader that verifies real Googlebot IPs
+         wp-content/mu-plugins/wp-cache-helper.php:8
+         techniques: IP-verified Googlebot cloaking; remote payload; mu-plugin persistence
+         • L10: reverse DNS lookup of visitor IP
+         • L22: fetches/includes remote content at runtime
+         IOCs: cdn-wdbos-panel.test      kit fingerprint: 0aa713ee6a9e
+         fix: Delete wp-content/mu-plugins/wp-cache-helper.php, then rotate credentials …
+CRITICAL WH-L07 Conditional rewrite rule (cloaking at web-server level)        .htaccess:3
+CRITICAL WH-L09 Gambling spam stored in the database (options)  db:wp_options#widget_custom_html
+```
+
+Read-only: nothing on the server is executed or modified. Exit code `2` when a high/critical source is found.
+
+| Rule | Detects |
+|---|---|
+| WH-L01 | Cloaking code that verifies real Googlebot IPs (reverse DNS, 66.249.x, Google IP lists) |
+| WH-L02 | A file that emits a domain observed from outside (`--from-report`) |
+| WH-L03 | User-Agent / search-referrer cloaking combined with payload, redirect or obfuscation |
+| WH-L04 | Gambling content embedded in code that hooks page output |
+| WH-L05 | Obfuscated loaders / remote payloads in suspicious locations |
+| WH-L06 | Other suspicious PHP (mu-plugins, web root, uploads) |
+| WH-L07 | `.htaccess` rewrites gated on UA / referrer / IP |
+| WH-L08 | `auto_prepend_file` / `auto_append_file` loaders |
+| WH-L09 | Spam or hijacked `siteurl`/`home` in the database |
+| WH-L10 | Extra PHP files in `wp-admin/` / `wp-includes/` (with `--verify-checksums`) |
+
+### 3. Cluster the campaign: `campaign` / `hunt`
+
+```bash
+python scanner.py campaign reports/*.json --blocklist judol-infra.txt
+python scanner.py hunt --targets authorised-sites.txt --out-dir reports/   # batch outside scan + cluster
+```
+
+Sites are linked only by **strong** indicators (destination/script domains, kit fingerprints). Shared
+operator brand names are shown but never link sites on their own.
+
+> **Scope and ethics.** Only scan sites you own or are authorised to assess. `hunt` performs ordinary
+> page requests with a delay; it does not exploit anything and does not follow redirects off-site.
+> Report findings on government/education sites through the national CSIRT (e.g. BSSN / ID-SIRTII).
+
+## Try it in 60 seconds (lab, no Docker)
+
+```bash
+pip install -r requirements.txt
+./lab/demo.sh
+```
+
+The lab ([lab/](lab/)) contains a cloaking simulator that reproduces UA, referrer and IP-verified kits on
+`127.0.0.1`, and an inert infected WordPress tree. The demo shows the legacy UA-only diff reporting
+**CLEAN** while wphunter proves the infection, locates five planted sources and clusters two sites
+infected with the same renamed kit.
+
+## Validation so far
+
+| Test | Result |
+|---|---|
+| Lab kit with IP-verified + referrer cloaking | Legacy UA diff: **CLEAN**. wphunter: conditional redirect, fake-bot gate, `ip_verified_cloaking` |
+| `locate` on clean WordPress 6.4.3 + Wordfence, Yoast SEO, Elementor, LiteSpeed Cache, Redirection (4,592 files) | **0 findings** (also 0 without `--verify-checksums`) |
+| Same install with 5 planted sources (mu-plugin, tampered plugin, extra core file, `.htaccess`, PHP in uploads) | **5 / 5 found**, 0 false positives; `--verify-checksums` skips the 4,591 untouched files |
+
+Real-world numbers on live infections are still to come (see [docs/ARSENAL.md](docs/ARSENAL.md)).
+
+## Supporting features
+
+Kept because they help explain **how** the site got infected; not the focus of the tool:
+
+- CVE lookup for plugins/themes/core (WPVulnerability.net, WPScan) to point at the likely entry vector
+- Public exploit / POC lookup (CISA KEV, EPSS, Exploit-DB, nomi-sec, Nuclei, NVD)
+- Optional Claude summary of findings (`--ai`)
+
+---
+
+## Full feature reference
 
 ### Vulnerability Scanning
 - **Offline scanning** — no access to your WordPress site required, just the plugin/theme list
