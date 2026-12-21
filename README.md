@@ -179,10 +179,11 @@ Kept because they help explain **how** the site got infected; not the focus of t
 ### POC / Exploit Lookup
 - **Public exploit detection** — checks if ready-to-use exploit code exists for each CVE found
 - **6 free sources** — Shodan CVEDB, CISA KEV, Exploit-DB, nomi-sec PoC-in-GitHub, Nuclei Templates, NVD exploit references
-- **EPSS scoring** — shows exploit probability score (0–100%) from the EPSS model via Shodan CVEDB
+- **EPSS scoring** — exploit probability (0–100%) from the authoritative **FIRST.org** EPSS API (batched + cached); Shodan CVEDB is a per-CVE fallback
 - **CISA KEV matching** — flags CVEs that are actively exploited in the wild (patch immediately)
+- **Fix-first prioritization** — joins CVSS + KEV + EPSS + public-exploit signals into one ranked, plugin-named list (tiers P0–P3) so a medium-CVSS *exploited* flaw is surfaced above an untouched critical
 - **Priority classification** — each CVE is classified: Exploited in Wild > Public Exploit > Public POC > Nuclei Template > Exploit Refs > No Known POC
-- **Smart caching** — CISA KEV catalog (24h TTL) and Exploit-DB CSV (7d TTL) are cached locally in `~/.wphunter/cache/`
+- **Smart caching** — CISA KEV catalog (24h TTL), EPSS scores (24h TTL) and Exploit-DB CSV (7d TTL) are cached locally in `~/.wphunter/cache/`
 - **No API keys needed** — all 6 sources are free and require no authentication
 
 ### General
@@ -824,14 +825,17 @@ The tool queries **6 free public sources** (no API keys required):
 
 | Source | What It Provides | Cache |
 |--------|-----------------|-------|
-| **Shodan CVEDB** | EPSS score (exploit probability) + KEV flag | Live per-CVE |
+| **FIRST.org EPSS** | EPSS score (exploit probability) — authoritative, batched | Local, 24h TTL |
+| **Shodan CVEDB** | EPSS fallback + KEV flag | Live per-CVE |
 | **CISA KEV** | Actively exploited in the wild confirmation | Local, 24h TTL (~2MB) |
 | **Exploit-DB** | Ready-to-use exploit code entries | Local, 7d TTL (~12MB) |
 | **nomi-sec PoC-in-GitHub** | GitHub POC repositories with star counts | Live per-CVE |
 | **Nuclei Templates** | Detection template existence | Live HEAD check |
 | **NVD API** | References tagged "Exploit" | Live per-CVE |
 
-On first run, CISA KEV and Exploit-DB are downloaded and cached in `~/.wphunter/cache/`. Subsequent runs reuse the cache until TTL expires.
+On first run, CISA KEV, EPSS and Exploit-DB are downloaded and cached in `~/.wphunter/cache/`. Subsequent runs reuse the cache until TTL expires.
+
+**Attribution:** EPSS data is provided by the [FIRST.org EPSS project](https://www.first.org/epss/) (attribution requested for use in a product). CISA KEV is a U.S. Government work in the public domain.
 
 ### Rate Limiting
 

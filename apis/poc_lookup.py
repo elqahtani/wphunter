@@ -127,6 +127,7 @@ class PocLookup:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._kev_data: Optional[dict] = None
         self._exploitdb_data: Optional[dict] = None
+        self._epss: dict = {}
         self._last_shodan_time = 0.0
         self._last_nomi_time = 0.0
         self._last_nvd_time = 0.0
@@ -144,6 +145,7 @@ class PocLookup:
         # Load bulk cached data
         self._load_kev_cache()
         self._load_exploitdb_cache()
+        self._load_epss(cve_ids)
 
         results = {}
         for i, cve_id in enumerate(cve_ids):
@@ -153,6 +155,7 @@ class PocLookup:
             # Check cached bulk sources first (instant)
             self._check_kev(result)
             self._check_exploitdb(result)
+            self._check_epss(result)
 
             # Live API queries
             self._query_shodan_cvedb(result)
@@ -227,6 +230,17 @@ class PocLookup:
             print(f"[!] Exploit-DB download failed: {e}")
             self._exploitdb_data = {}
 
+    def _load_epss(self, cve_ids: list):
+        """Bulk-fetch authoritative EPSS scores from FIRST.org (batched + cached)."""
+        try:
+            from apis.epss import EpssClient
+            self._epss = EpssClient(cache_dir=str(self.cache_dir)).fetch(cve_ids)
+            if self._epss:
+                print(f"[*] EPSS (FIRST.org): scored {len(self._epss)}/{len(cve_ids)} CVEs")
+        except Exception as e:  # never let enrichment break a scan
+            print(f"[!] EPSS load failed: {e}")
+            self._epss = {}
+
     def _parse_exploitdb_csv(self, csv_path: Path) -> dict:
         """Parse Exploit-DB CSV into {cve_id: [{id, title, url}]}."""
         mapping = {}
@@ -269,8 +283,17 @@ class PocLookup:
         entries = self._exploitdb_data.get(result.cve_id, [])
         result.exploit_db = entries
 
+    def _check_epss(self, result: PocResult):
+        """Fill EPSS from the authoritative FIRST.org batch (primary source)."""
+        score = self._epss.get(result.cve_id)
+        if score is not None:
+            result.epss_score = round(score.score, 4)
+            result.epss_percentile = round(score.percentile, 4)
+
     def _query_shodan_cvedb(self, result: PocResult):
-        """Query Shodan CVEDB for EPSS score and KEV confirmation."""
+        """Query Shodan CVEDB. EPSS here is a *fallback* for CVEs that
+        FIRST.org did not score; KEV is confirmed either way."""
+        have_epss = result.epss_score is not None
         self._rate_limit_shodan()
         try:
             resp = requests.get(
@@ -282,13 +305,14 @@ class PocLookup:
             resp.raise_for_status()
             data = resp.json()
 
-            epss = data.get("epss")
-            if epss is not None:
-                result.epss_score = round(float(epss), 4)
-
-            epss_pct = data.get("epss_percentile")
-            if epss_pct is not None:
-                result.epss_percentile = round(float(epss_pct), 4)
+            # Only use Shodan EPSS when the authoritative source had no score.
+            if not have_epss:
+                epss = data.get("epss")
+                if epss is not None:
+                    result.epss_score = round(float(epss), 4)
+                epss_pct = data.get("epss_percentile")
+                if epss_pct is not None:
+                    result.epss_percentile = round(float(epss_pct), 4)
 
             # Shodan also has KEV indicator
             if data.get("kev") and not result.exploited_in_wild:
@@ -313,10 +337,14 @@ class PocLookup:
 
             pocs = data.get("pocs", [])
             for poc in pocs:
+                try:
+                    stars = int(poc.get("stargazers_count", 0) or 0)
+                except (TypeError, ValueError):
+                    stars = 0  # API sometimes returns stars as a string
                 result.github_pocs.append({
                     "url": poc.get("html_url", ""),
                     "name": poc.get("full_name", ""),
-                    "stars": poc.get("stargazers_count", 0),
+                    "stars": stars,
                     "description": (poc.get("description") or "")[:100],
                 })
 

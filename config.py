@@ -37,6 +37,15 @@ POC_CACHE_DIR = os.path.join(os.path.expanduser("~"), ".wphunter", "cache")
 SHODAN_RATE_LIMIT = 0.5
 NOMI_SEC_RATE_LIMIT = 0.5
 
+# === EPSS (FIRST.org — authoritative, free, no API key) ===
+# Primary source for exploit-probability. Shodan CVEDB (above) is kept only
+# as a per-CVE fallback; it 404s on many CVEs. Attribution to FIRST.org is
+# requested when EPSS data is used in a product. https://www.first.org/epss/
+EPSS_API_URL = "https://api.first.org/data/v1/epss"
+EPSS_BATCH_SIZE = 100          # API caps results at 100 per request
+EPSS_RATE_LIMIT = 1.0          # polite delay between batches (seconds)
+EPSS_CACHE_TTL_HOURS = 24      # EPSS model refreshes once per day
+
 # === Remote scan settings ===
 DEFAULT_USER_AGENT = "wphunter/1.0 (+https://github.com/elqahtani/wphunter)"
 GOOGLEBOT_USER_AGENT = (

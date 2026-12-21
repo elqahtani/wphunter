@@ -32,7 +32,7 @@ from apis.nvd import enrich_with_nvd
 from reporter import (
     report_table, report_json, report_csv, print_banner,
     report_judol_table, report_ai_analysis, print_token_usage,
-    report_poc_table,
+    report_poc_table, report_priority_table,
 )
 
 
@@ -188,6 +188,10 @@ Examples:
     # POC lookup
     parser.add_argument("--poc", action="store_true",
                         help="Look up public exploits/POCs for discovered CVEs")
+    parser.add_argument("--no-rescue", action="store_true",
+                        help="With --poc: do NOT keep sub-threshold CVEs that are "
+                             "in CISA KEV or high-EPSS (by default they are rescued "
+                             "from the --min-severity filter)")
 
     # AI analysis
     parser.add_argument("--ai", action="store_true",
@@ -377,15 +381,46 @@ Examples:
         if not args.no_enrich and vulns:
             vulns = enrich_with_nvd(vulns)
 
-    # Severity filtering
+    # Severity filtering (with exploitation rescue)
     sev_order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "UNKNOWN": 4}
+
+    # Before dropping anything by CVSS, find CVEs that are actively exploited
+    # (CISA KEV) or high-EPSS and keep them regardless of severity — these are
+    # exactly the flaws a CVSS gate would wrongly discard.
+    rescued = set()
+    high_epss_pct = 50
+    if args.poc and not args.no_rescue and vulns and args.min_severity:
+        from apis.exploit_signals import load_signals
+        from apis.prioritize import HIGH_EPSS
+        high_epss_pct = int(HIGH_EPSS * 100)
+        all_cves = list({v.cve_id for v in vulns if v.cve_id.startswith("CVE-")})
+        if all_cves:
+            print("[*] Checking exploitation signals (KEV + EPSS) before severity filter...")
+            signals = load_signals(all_cves)
+            for v in vulns:
+                s = signals.get(v.cve_id)
+                if s and (s["kev"] or (s["epss"] is not None and s["epss"] >= HIGH_EPSS)):
+                    rescued.add(v.cve_id)
+
     if args.min_severity:
         min_rank = sev_order[args.min_severity.upper()]
         total_before = len(vulns)
-        vulns = [v for v in vulns if sev_order.get(v.severity, 4) <= min_rank]
+        kept = []
+        rescued_hit = 0
+        for v in vulns:
+            if sev_order.get(v.severity, 4) <= min_rank:
+                kept.append(v)
+            elif v.cve_id in rescued:
+                kept.append(v)
+                rescued_hit += 1
+        vulns = kept
         filtered = total_before - len(vulns)
         if filtered:
             print(f"[*] Filtered: {filtered} vulns below {args.min_severity.upper()} severity\n")
+        if rescued_hit:
+            plural = "s" if rescued_hit != 1 else ""
+            print(f"[!] Rescued {rescued_hit} sub-threshold CVE{plural} "
+                  f"(CISA KEV or EPSS>={high_epss_pct}%) from the severity filter\n")
 
     vulns.sort(key=lambda v: (sev_order.get(v.severity, 5), v.package))
 
@@ -454,6 +489,10 @@ Examples:
         if poc_results and args.format == "table":
             report_poc_table(poc_results, Console())
 
+            # Fix-first prioritization (joins vulns with KEV/EPSS/PoC signals)
+            from apis.prioritize import rank
+            report_priority_table(rank(vulns, poc_results), Console())
+
         # Judol report (table only)
         if judol_result and args.format == "table":
             report_judol_table(judol_result, Console())
@@ -513,6 +552,8 @@ def _report_json_combined(vulns, judol_result, ai_analysis, tracker,
         output["poc"] = {
             cve_id: r.to_dict() for cve_id, r in poc_results.items()
         }
+        from apis.prioritize import rank
+        output["priority"] = [r.to_dict() for r in rank(vulns, poc_results)]
 
     if judol_result:
         output["judol"] = judol_result.to_dict()
