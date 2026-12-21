@@ -260,6 +260,80 @@ def report_poc_table(poc_results: dict, console: Optional[Console] = None):
     console.print()
 
 
+_TIER_COLORS = {"P0": "bold red", "P1": "red", "P2": "yellow", "P3": "dim"}
+
+
+def report_priority_table(ranked: list, console: Optional[Console] = None):
+    """Fix-first ranking: which plugin to patch first, and why.
+
+    ``ranked`` is a list of ``apis.prioritize.RankedFinding``.
+    """
+    if console is None:
+        console = Console()
+    if not ranked:
+        return
+
+    table = Table(
+        title="Fix-first priority (KEV + EPSS + CVSS)",
+        show_lines=True,
+    )
+    table.add_column("Tier", justify="center", min_width=4)
+    table.add_column("Component", style="cyan", min_width=18)
+    table.add_column("CVE", style="bold", min_width=16)
+    table.add_column("CVSS", justify="center", min_width=6)
+    table.add_column("EPSS", justify="center", min_width=6)
+    table.add_column("KEV", justify="center", min_width=4)
+    table.add_column("Fix", style="green", min_width=8)
+    table.add_column("Why fix first", min_width=28)
+
+    for r in ranked:
+        tier_color = _TIER_COLORS.get(r.tier, "dim")
+        tier_text = Text(r.tier, style=tier_color)
+
+        cvss_text = Text(f"{r.cvss_score}" if r.cvss_score is not None else "—")
+        cvss_text.stylize(SEVERITY_COLORS.get(r.severity, "dim"))
+
+        if r.epss_score is not None:
+            epss_text = Text(f"{r.epss_score:.0%}")
+            if r.epss_score >= 0.5:
+                epss_text.stylize("bold red")
+            elif r.epss_score >= 0.1:
+                epss_text.stylize("yellow")
+        else:
+            epss_text = Text("—", style="dim")
+
+        kev_text = Text("YES", style="bold red") if r.exploited_in_wild else Text("—", style="dim")
+
+        table.add_row(
+            tier_text,
+            f"{r.package}@{r.version}",
+            r.cve_id,
+            cvss_text,
+            epss_text,
+            kev_text,
+            r.fix_version or "-",
+            r.reason,
+        )
+
+    console.print(table)
+
+    # Summary
+    tier_counts = Counter(r.tier for r in ranked)
+    kev_n = sum(1 for r in ranked if r.exploited_in_wild)
+    p01 = tier_counts.get("P0", 0) + tier_counts.get("P1", 0)
+    console.print()
+    console.print(
+        f"  [bold]{p01}[/bold] of {len(ranked)} findings are fix-first "
+        f"([bold red]P0={tier_counts.get('P0',0)}[/bold red], "
+        f"[red]P1={tier_counts.get('P1',0)}[/red], "
+        f"[yellow]P2={tier_counts.get('P2',0)}[/yellow], "
+        f"P3={tier_counts.get('P3',0)})"
+    )
+    if kev_n:
+        console.print(f"  [bold red]{kev_n} actively exploited (CISA KEV) — patch now[/bold red]")
+    console.print()
+
+
 def report_judol_table(judol_result, console: Optional[Console] = None):
     """Display judol detection results as a rich table."""
     if console is None:
